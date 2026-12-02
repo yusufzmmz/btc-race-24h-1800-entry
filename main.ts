@@ -111,26 +111,36 @@ function sliceQty(close: bigint): bigint {
   return (SLICE_QUOTE * 10n ** BigInt(qtyScale + priceScale)) / (close * 10n ** BigInt(quoteScale));
 }
 
+/** The latest close seen, or null when no bar has arrived yet. */
+function latestClose(): bigint | null {
+  return closes.length === 0 ? null : closes[closes.length - 1]!;
+}
+
+/** The close `lookback` bars ago, or null when not enough history exists. */
+function closeAt(lookback: number): bigint | null {
+  return closes.length <= lookback ? null : closes[closes.length - 1 - lookback]!;
+}
+
 /** Whether the close moved at least `bps` over the last `lookback` bars (bps may be negative). */
 function movedAtLeast(lookback: number, bps: number): boolean {
-  if (closes.length <= lookback) return false;
-  const now = closes[closes.length - 1]!;
-  const then = closes[closes.length - 1 - lookback]!;
+  const then = closeAt(lookback);
+  const now = latestClose();
+  if (then === null || now === null) return false;
   return now * BPS >= then * (BPS + BigInt(bps));
 }
 
 /** Whether the close fell at least `bps` over the last `lookback` bars. */
 function fellOver(lookback: number, bps: number): boolean {
-  if (closes.length <= lookback) return false;
-  const now = closes[closes.length - 1]!;
-  const then = closes[closes.length - 1 - lookback]!;
+  const then = closeAt(lookback);
+  const now = latestClose();
+  if (then === null || now === null) return false;
   return (then - now) * BPS >= then * BigInt(bps);
 }
 
 /** Whether the close fell at least `bps` under `ref` (both raw price units). */
 function fellAtLeast(ref: bigint, bps: number): boolean {
-  if (ref === 0n || closes.length === 0) return false;
-  const now = closes[closes.length - 1]!;
+  const now = latestClose();
+  if (ref === 0n || now === null) return false;
   return (ref - now) * BPS >= ref * BigInt(bps);
 }
 
@@ -166,7 +176,7 @@ await runBars({
       }
       if (fill.side === 'sell' && fill.client_id.startsWith('sell')) {
         sliceOut = true;
-        sliceRefClose = closes.length > 0 ? closes[closes.length - 1]! : 0n;
+        sliceRefClose = latestClose() ?? 0n;
         sliceSellSeq = batch.seq;
       }
       if (fill.side === 'buy' && fill.client_id.startsWith('buy')) {
@@ -218,9 +228,8 @@ await runBars({
       const need = Math.floor((TARGET_TRADES * barIndex) / PACE_BARS);
       const behindPace = trades < need;
       const rise = movedAtLeast(SELL_LOOKBACK, SELL_RISE_BPS);
-      const flatOrUp = closes.length > SELL_LOOKBACK
-        ? closes[closes.length - 1]! >= closes[closes.length - 1 - SELL_LOOKBACK]!
-        : false;
+      // Flat-or-up over the same lookback: a 0 bps move, via the shared helper.
+      const flatOrUp = movedAtLeast(SELL_LOOKBACK, 0);
       if (rise || (behindPace && flatOrUp)) {
         const qty = sliceQty(close);
         if (qty > 0n && qty < heldQty && state.value(symbol, qty) >= minNotional) {
